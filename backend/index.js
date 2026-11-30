@@ -280,22 +280,35 @@ async function studentIdentity(input) {
 
 // Question IDs and points for version 1 of the shared practice bank.
 const practiceMaxPoints = new Map(Object.entries({
-  1: "BH001 BH002 BH003 BH004 BH005 BH006 BH007 BH008 BH011 BH013 BH014 BH015 BH016 BH017 BH018 BH019 BH020 BH021 BH022 BH023 BH024 BH025 BH026 BH027 BH028 BH029 BH031 BH032 BH033 BH034 BH035 BH036 BH037 BH038 BH039 BH040 BH041 BH042 BH043 BH044 BH045 BH047 BH048 BH049 BH051 BH052 BH053 BH057 BH059 BH060 BH061 BH062 BH063 BH064 BH065 BH066 BH067 BH068 BH072 BH073 BH074 BH082 BH083 BH084 BH085 BH086 BH087 BH088 BH089 BH090 BH091 BH092 BH094 BH095 BH096 BH097 BH101 BH102 BH103 BH104 BH105 BH106 BH109 BH110",
-  2: "BH009 BH046 BH050 BH054 BH058 BH100 BH107 BH108 BW052",
-  3: "BH010 BH012 BW076",
-  4: "BH069 BH071 BH076 BH077 BH079 BH081 BH098 BW072 BW074 BW075",
+  1: "BH001 BH002 BH003 BH004 BH005 BH006 BH007 BH008 BH011 BH013 BH014 BH015 BH016 BH017 BH018 BH019 BH020 BH021 BH022 BH023 BH024 BH025 BH026 BH027 BH028 BH029 BH031 BH032 BH033 BH034 BH035 BH036 BH037 BH038 BH039 BH040 BH041 BH042 BH043 BH044 BH045 BH047 BH048 BH049 BH051 BH052 BH053 BH057 BH059 BH060 BH061 BH062 BH063 BH064 BH065 BH066 BH067 BH068 BH072 BH073 BH074 BH082 BH083 BH084 BH085 BH086 BH087 BH088 BH089 BH090 BH091 BH092 BH094 BH095 BH096 BH097 BH101 BH102 BH103 BH104 BH105 BH106 BH109 BH110 BD001 BD002 BD006 BD007 BD008 BD009 BD010 BD011 BD012 BD013 BD014 BD015 BD016 BD017 BD019 BD020",
+  2: "BH009 BH046 BH050 BH054 BH058 BH100 BH107 BH108 BW052 BD003",
+  3: "BH010 BH012 BW076 BD004 BD021",
+  4: "BH069 BH071 BH076 BH077 BH079 BH081 BH098 BW072 BW074 BW075 BD005 BD022 BD023 BD024",
   6: "BP001 BP002 BP003 BP004",
   7: "BH078",
-  9: "BH075 BH080 BH099 BW077"
+  9: "BH075 BH080 BH099 BW077 BD018"
 }).flatMap(([points,ids])=>
   ids.split(' ').map(id=>[id,Number(points)])));
 
-async function practiceComparison(db,room,input) {
-  const {action,paper}=input;
+const sourcePaperSectionMax = {"ds1127":[10,15,21,29],"c1129":[10,15,23,28],"ds1129":[10,15,21,32]};
+
+function practiceMaximum(paper) {
+  const match=typeof paper==='string' && /^v2\.([a-z0-9]+)\.(all|[1-9]\d*)$/.exec(paper);
+  if (match) {
+    const sections=sourcePaperSectionMax[match[1]];
+    if (!Array.isArray(sections)) return null;
+    return match[2]==='all' ? sections.reduce((total,points)=>total+points,0) : sections[Number(match[2])-1] ?? null;
+  }
   const ids=typeof paper==='string' ? paper.split('.') : [];
   if (ids.shift()!=='v1' || !ids.length || ids.length>40 || new Set(ids).size!==ids.length ||
-      ids.some(id=>!practiceMaxPoints.has(id))) return json({error:'practice_paper'},400);
-  const maximum=ids.reduce((sum,id)=>sum+practiceMaxPoints.get(id),0);
+      ids.some(id=>!practiceMaxPoints.has(id))) return null;
+  return ids.reduce((sum,id)=>sum+practiceMaxPoints.get(id),0);
+}
+
+async function practiceComparison(db,room,input) {
+  const {action,paper}=input;
+  const maximum=practiceMaximum(paper);
+  if (maximum===null) return json({error:'practice_paper'},400);
   const identity=await studentIdentity(input);
   if (!identity) return json({error:'identity'},400);
   const record=await db.prepare('SELECT '+membership).bind(room,room,identity.student).first();
