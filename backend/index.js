@@ -340,7 +340,7 @@ async function practiceComparison(db,room,input) {
 }
 
 const examPages = ['tf','mc','fill','code','essay','overview','history','ranking','submissions','result','review'];
-const visitPages = ['login','home','bank',...examPages,...examPages.map(page=>'bank-'+page),'bank-bankScores'];
+const visitPages = ['login','home','bank','catalog',...examPages,...examPages.map(page=>'bank-'+page),'bank-bankScores'];
 const visitIdPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 async function recordVisit(db, room, input) {
