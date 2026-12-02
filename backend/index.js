@@ -1,5 +1,7 @@
 const allowedRooms = ["e55d513fba951cf0289097adc3f941c2c760cfd4cfc8dc7b9bc31faf3a4e44a3","e16a3a3516f0934feb7df2c9d335346a7f965f9ed18d4ac7b40c87c538ce571f"];
 
+import {isDualPath, handleDual} from '../dual/dual.mjs';
+
 const headers = {
   'Access-Control-Allow-Origin': 'https://chasulu.github.io',
   'Cache-Control': 'no-store',
@@ -343,6 +345,7 @@ const examPages = ['tf','mc','fill','code','essay','overview','history','ranking
 const visitPages = ['login','home','bank','catalog',...examPages,...examPages.map(page=>'bank-'+page),'bank-bankScores'];
 const visitIdPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
+const acknowledgedVisits=new Map();
 async function recordVisit(db, room, input) {
   const {visit,seq,source,page,visible}=input;
   if (typeof visit!=='string' || !visitIdPattern.test(visit) ||
@@ -351,6 +354,8 @@ async function recordVisit(db, room, input) {
   const now=Date.now();
   const identity=page==='login' ? null : await studentIdentity(input);
   if (page!=='login' && !identity) return json({error:'identity'},400);
+  const visitKey=room+':'+visit;
+  if (!input.previousVisit && acknowledgedVisits.get(visitKey)>=seq) return json({ok:true});
   // A page load owns one row, even when its login request and presence updates arrive out of order.
   const who=identity ? listedEntry : 'SELECT NULL AS student';
   const bindings=identity ? [room,identity.student] : [];
@@ -367,6 +372,10 @@ async function recordVisit(db, room, input) {
     await db.batch([update,db.prepare('UPDATE frontend_visits SET visible=0,seq=? WHERE room=? AND visit=? AND seq<?')
       .bind(Number.MAX_SAFE_INTEGER,room,input.previousVisit,Number.MAX_SAFE_INTEGER)]);
   } else await update.run();
+  if (!identity) {
+    if (acknowledgedVisits.size>=2000) acknowledgedVisits.delete(acknowledgedVisits.keys().next().value);
+    acknowledgedVisits.set(visitKey,seq);
+  }
   return json({ok:true});
 }
 
@@ -425,6 +434,13 @@ async function recordDraft(db, room, input, device, progress) {
   if (!identity) return json({error:'identity'},400);
   const {student}=identity, {paper,revision}=input;
   const completed='SELECT student FROM attempts WHERE room=? AND participant=? AND paper=? AND student IS NOT NULL';
+  const saved=await db.prepare(`SELECT ${membership},
+    (SELECT student FROM paper_drafts WHERE room=? AND participant=? AND paper=? AND revision>=?) AS draft,
+    (${completed}) AS finished`)
+    .bind(room,room,student,room,device,paper,revision,room,device,paper).first();
+  const denied=rosterError(saved);
+  if (denied) return denied;
+  if (saved.listed===(saved.finished || saved.draft)) return json({participant:saved.listed,rosterVerified:true});
   const [,check]=await db.batch([
     db.prepare(`INSERT INTO paper_drafts(room,participant,paper,student,revision,progress)
       SELECT ?,?,?,student,?,? FROM (${listedEntry}) WHERE NOT EXISTS (${completed})
@@ -447,6 +463,12 @@ async function publishStudent(db, room, input, device, total, progress) {
   if (!identity || name.length>40) return json({error:'identity'},400);
   const {student,suffix} = identity;
   const {paper,revision,scores,pending,ended} = input;
+  const existing=await db.prepare(`SELECT ${membership},(SELECT student FROM attempts
+    WHERE room=? AND participant=? AND paper=? AND revision>=?) AS submitted`)
+    .bind(room,room,student,room,device,paper,revision).first();
+  const denied=rosterError(existing);
+  if (denied) return denied;
+  if (existing.listed===existing.submitted) return json({participant:existing.listed,rosterVerified:true});
   const statements = [
     db.prepare(`INSERT INTO students(room,student,name,name_key,suffix)
       SELECT ?,student,'','',? FROM (${listedEntry}) WHERE 1
@@ -534,6 +556,7 @@ async function ranking(request, env) {
 export default {
   async fetch(request, env) {
     const path=new URL(request.url).pathname.replace(/\/$/,'');
+    if (isDualPath(path)) return handleDual(request,env,{room:allowedRooms[0],verifyTeacher:checkAdminBearer});
     if (path.endsWith('/admin/api')) return manage(request,env.DB);
     if (path.endsWith('/admin') && request.method==='GET') return new Response(adminPage,{headers:{
       ...privateHeaders,'Content-Type':'text/html; charset=utf-8','X-Frame-Options':'DENY',

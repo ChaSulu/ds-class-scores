@@ -1,1 +1,4 @@
 /migrations/9000_*.sql
+/migrations/2002_dual_room_bootstrap.sql
+/node_modules/
+/.w7s-package/

@@ -26,4 +26,16 @@ jobs:
         env:
           RANK_ADMIN_HASH: ${{ secrets.RANK_ADMIN_HASH }}
           CLASS_EXAM_CONTENT_KEY: ${{ secrets.CLASS_EXAM_CONTENT_KEY }}
+      - name: Bind the existing class to the new classroom
+        run: node scripts/materialize-dual-room.cjs
+        env:
+          DUAL_CLASS_ROOM_TOKEN: ${{ secrets.DUAL_CLASS_ROOM_TOKEN }}
+      - name: Bundle both classroom routes for W7S
+        run: |
+          npm ci --no-audit --no-fund
+          mkdir -p .w7s-package/backend
+          node_modules/.bin/esbuild backend/index.js --bundle --format=esm --platform=neutral --target=es2022 --outfile=.w7s-package/backend/index.js
+          cp -R migrations w7s.json .w7s-package/
       - uses: w7s-io/w7s-cloud@b2beaa290a5c7975698e4677a03f8b0289896274
+        with:
+          working-directory: .w7s-package

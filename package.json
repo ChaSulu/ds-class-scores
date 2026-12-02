@@ -1,0 +1,7 @@
+{
+  "name": "ds-class-scores",
+  "private": true,
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
