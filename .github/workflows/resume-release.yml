@@ -1,0 +1,43 @@
+name: Complete the two-course release after quota reset
+on:
+  schedule:
+    - cron: '7,27,47 0 3 12 *'
+permissions: {}
+concurrency: resume-two-course-release
+jobs:
+  window:
+    runs-on: ubuntu-latest
+    outputs:
+      in-window: ${{ steps.date.outputs.current }}
+    steps:
+      - id: date
+        run: echo "current=$([[ $(date -u +%F) == 2026-12-03 ]] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+  release:
+    needs: window
+    if: needs.window.outputs.in-window == 'yes'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit
+  verify:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Check the deployed classroom and both management entrances
+        env:
+          SERVICE: https://chasulu.w7s.cloud/ds-class-scores
+        run: |
+          set -eo pipefail
+          curl --fail --silent --show-error --retry 3 "$SERVICE/api/login-copy" | jq -e '.value.title | type == "string"' >/dev/null
+          curl --fail --silent --show-error --retry 3 "$SERVICE/dual/api/class/config?course=oop" | jq -e '.enabled == true' >/dev/null
+          curl --fail --silent --show-error "$SERVICE/dual/api/class/papers?course=oop" | jq -e '.papers | type == "array"' >/dev/null
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$SERVICE/dual/api/teacher/state?course=oop")" = 401
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$SERVICE/dual/teacher")" = 200
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$SERVICE/admin")" = 200
+      - name: Close this one-time release window
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow disable resume-release.yml --repo "$GITHUB_REPOSITORY"
