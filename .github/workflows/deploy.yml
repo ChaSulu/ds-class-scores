@@ -17,6 +17,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
+      - name: Check out the published student templates
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: ChaSulu/ds-practice-room
+          ref: c398a61a5b0283579614cdf6694e22bb41a4ec48
+          path: .student-assets
+          persist-credentials: false
+          sparse-checkout: dual
       - name: Materialize private class and QA roster migrations
         run: node scripts/roster.cjs build
         env:
@@ -34,6 +42,7 @@ jobs:
       - name: Bundle both classroom routes for W7S
         run: |
           npm ci --no-audit --no-fund
+          node scripts/embed-classroom.cjs .student-assets/dual
           mkdir -p .w7s-package/backend
           node_modules/.bin/esbuild backend/index.js --bundle --format=esm --platform=neutral --target=es2022 --outfile=.w7s-package/backend/index.js
           cp -R migrations w7s.json .w7s-package/

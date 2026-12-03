@@ -31,7 +31,10 @@ export async function handleDual(request, env, legacy, options={}) {
   async function assets(path) {
     const file=publicFiles.get(path) || path.replace(/^\//,'');
     if (file.includes('..') || !/^[\p{L}\p{N}._/（）·-]+$/u.test(file)) throw Object.assign(Error('资源路径无效。'),{status:400});
-    const res=options.assets?await options.assets(file):await fetch(new URL(file,web).href,{redirect:'error'});
+    const load=options.assets || legacy.assets;
+    if (!load && file==='oop-python/runtime.js') return Response.redirect(new URL(file,web).href,302);
+    const res=load?await load(file):await fetch(new URL(file,web).href,{redirect:'follow'});
+    if (res.status>=300 && res.status<400) return res;
     if(!res.ok) return new Response('资源暂不可用',{status:res.status});
     const mime=types[file.split('.').pop()] || res.headers.get('Content-Type') || 'application/octet-stream';
     return new Response(res.body,{headers:{'Content-Type':mime,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'}});

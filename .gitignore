@@ -2,3 +2,5 @@
 /migrations/2002_dual_room_bootstrap.sql
 /node_modules/
 /.w7s-package/
+/dual/embedded-assets.mjs
+/.student-assets/

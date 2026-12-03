@@ -1,6 +1,13 @@
 const allowedRooms = ["e55d513fba951cf0289097adc3f941c2c760cfd4cfc8dc7b9bc31faf3a4e44a3","e16a3a3516f0934feb7df2c9d335346a7f965f9ed18d4ac7b40c87c538ce571f"];
 
 import {isDualPath, handleDual} from '../dual/dual.mjs';
+import classroomAssets from '../dual/embedded-assets.mjs';
+
+function loadClassroomAsset(file) {
+  if (Object.hasOwn(classroomAssets,file)) return new Response(classroomAssets[file]);
+  if (file==='oop-python/runtime.js') return Response.redirect('https://chasulu.github.io/ds-practice-room/dual/oop-python/runtime.js',302);
+  return new Response(null,{status:404});
+}
 
 const headers = {
   'Access-Control-Allow-Origin': 'https://chasulu.github.io',
@@ -556,7 +563,7 @@ async function ranking(request, env) {
 export default {
   async fetch(request, env) {
     const path=new URL(request.url).pathname.replace(/\/$/,'');
-    if (isDualPath(path)) return handleDual(request,env,{room:allowedRooms[0],verifyTeacher:checkAdminBearer});
+    if (isDualPath(path)) return handleDual(request,env,{room:allowedRooms[0],verifyTeacher:checkAdminBearer,assets:loadClassroomAsset});
     if (path.endsWith('/admin/api')) return manage(request,env.DB);
     if (path.endsWith('/admin') && request.method==='GET') return new Response(adminPage,{headers:{
       ...privateHeaders,'Content-Type':'text/html; charset=utf-8','X-Frame-Options':'DENY',
