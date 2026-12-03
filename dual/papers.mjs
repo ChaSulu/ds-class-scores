@@ -240,12 +240,19 @@ async function importWork(env,b) {
     const exam=await examById(env,original), aid=id(), sql=[], media=new Map(), blobs=[];
     let bank=parse(exam.snapshot), eid=original;
     if (subset) {
-        const ref=text(b.paper,'题集编号',300);
+        const ref=text(b.paper,'题集编号',4000);
         if (!/^[1-9]\d*(\.[1-9]\d*)*$/.test(ref)) fail('题集编号无效。');
         const ids=ref.split('.').map(Number), originalIds=parse(exam.question_ids);
-        if (new Set(ids).size!==ids.length||ids.some(n=>n>bank.length)) fail('题号重复或超出原卷。');
-        eid='set-'+ref; bank=ids.map(n=>bank[n-1]);
-        sql.push(stmt(env,'INSERT OR IGNORE INTO dual_exams(id,title,minutes,question_ids,snapshot,created,paused) VALUES(?,?,?,?,?,?,1)',eid,text(b.title||'自选练习','名称',180),120,dump(ids.map(n=>originalIds[n-1])),dump(bank),Date.now()));
+        if (new Set(ids).size!==ids.length || ids.some(n=>!Number.isSafeInteger(n))) fail('题集编号有误或包含重复题号。');
+        const catalog=new Map(bank.map((q,i)=>[i+1,{id:originalIds[i],question:q}]));
+        const extra=ids.filter(n=>n>bank.length);
+        if (extra.length) {
+            const rows=await all(env,'SELECT source_number,id,source_body FROM dual_questions WHERE source_number IN (SELECT value FROM json_each(?))',dump(extra));
+            for (const row of rows) catalog.set(row.source_number,{id:row.id,question:parse(row.source_body)});
+        }
+        if (ids.some(n=>!catalog.has(n))) fail('题库中找不到该题号。');
+        eid='set-'+ref; bank=ids.map(n=>catalog.get(n).question);
+        sql.push(stmt(env,'INSERT OR IGNORE INTO dual_exams(id,title,minutes,question_ids,snapshot,created,paused) VALUES(?,?,?,?,?,?,1)',eid,text(b.title||'自选练习','名称',180),120,dump(ids.map(n=>catalog.get(n).id)),dump(bank),Date.now()));
     }
     if (!object(b.work)) fail('缺少答题记录。');
     let size=0;
@@ -279,12 +286,17 @@ async function questions(env,path,b) {
         return {ok:true};
     }
     if (path.length>1) fail('入口不存在。',404);
-    const q=dump(question(b));
+    const q=question(b);
     if (!key) {
-        const result=await stmt(env,'INSERT INTO dual_questions(body) VALUES(?)',q).run();
+        const result=await stmt(env,'INSERT INTO dual_questions(body) VALUES(?)',dump(q)).run();
         return {id:result.meta.last_row_id};
     }
-    await change(env,'UPDATE dual_questions SET body=?,version=version+1 WHERE id=? AND version=? AND archived=0',q,key,b.version??0);
+    if (q.section===4) {
+        const row=await one(env,'SELECT source_body FROM dual_questions WHERE id=?',key);
+        const source=row.source_body && parse(row.source_body);
+        if (source?.judgeKey && source.prompt===q.prompt) q.judgeKey=source.judgeKey;
+    }
+    await change(env,'UPDATE dual_questions SET body=?,version=version+1 WHERE id=? AND version=? AND archived=0',dump(q),key,b.version??0);
     return {id:Number(key)};
 }
 async function exams(env,path,b) {
@@ -371,7 +383,8 @@ async function paperPage(row,ctx) {
     const bankPattern=/(<script>const BANK = )\[[\s\S]*?^\]/m;
     if (!bankPattern.test(template)||!template.includes('/* session-data */ null')||!template.includes('/* managed-client */')) fail('试卷模板版本不匹配。',503);
     const cover='<style>html[data-class-cover] body,html[data-class-cover] body *,html[data-class-cover] dialog::backdrop{visibility:hidden!important}html[data-class-cover]::before{content:attr(data-class-cover);position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;background:#f4f7fa;color:#465d71;font:15px system-ui}</style>';
-    const page=template.replace('<html lang="zh-CN">','<html lang="zh-CN" data-class-cover="正在核对当前班级身份…">')
+    const page=template.replace(/<script\b(?=[^>]*\bid\s*=\s*["']oop-supplement["'])[^>]*>[\s\S]*?<\/script\s*>/gi,'')
+        .replace('<html lang="zh-CN">','<html lang="zh-CN" data-class-cover="正在核对当前班级身份…">')
         .replace('<head>',()=>'<head>'+cover+'<script src="'+webBase(ctx)+'/managed-identity.js"></script>')
         .replace(bankPattern,(_,start)=>start+inline(visible))
         .replace('/* session-data */ null',()=>inline(info)).replace('/* managed-client */',()=>adapter);
