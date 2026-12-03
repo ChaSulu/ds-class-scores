@@ -320,7 +320,12 @@ async function practiceComparison(db,room,input) {
   if (maximum===null) return json({error:'practice_paper'},400);
   const identity=await studentIdentity(input);
   if (!identity) return json({error:'identity'},400);
-  const record=await db.prepare('SELECT '+membership).bind(room,room,identity.student).first();
+  const record=action==='practiceScore'
+    ? await db.prepare(`WITH member AS (SELECT ${membership})
+        SELECT member.*,p.revision FROM member LEFT JOIN practice_scores p
+        ON p.room=? AND p.paper=? AND p.student=member.listed AND p.attempt=?`)
+        .bind(room,room,identity.student,room,paper,typeof input.attempt==='string'?input.attempt:'').first()
+    : await db.prepare('SELECT '+membership).bind(room,room,identity.student).first();
   const error=rosterError(record);
   if (error) return error;
   if (action==='practiceScore') {
@@ -330,6 +335,7 @@ async function practiceComparison(db,room,input) {
         !Number.isSafeInteger(revision) || revision<1 || !Number.isFinite(score) || score<0 || score>maximum ||
         typeof pending!=='boolean' || !Number.isSafeInteger(ended) || ended<1 || ended>Date.now()+86400000 ||
         name.length>40) return json({error:'score'},400);
+    if (record.revision>=revision) return json({ok:true});
     await db.prepare(`INSERT INTO practice_scores(room,paper,student,attempt,revision,nickname,score,pending,ended)
       SELECT ?,?,student,?,?,?,?,?,? FROM (${listedEntry}) WHERE true
       ON CONFLICT(room,paper,student,attempt) DO UPDATE SET revision=excluded.revision,nickname=excluded.nickname,
@@ -353,6 +359,11 @@ const visitPages = ['login','home','bank','catalog',...examPages,...examPages.ma
 const visitIdPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 const acknowledgedVisits=new Map();
+function acknowledgeVisit(key,seq) {
+  if (acknowledgedVisits.has(key)) seq=Math.max(seq,acknowledgedVisits.get(key));
+  else if (acknowledgedVisits.size>=2000) acknowledgedVisits.delete(acknowledgedVisits.keys().next().value);
+  acknowledgedVisits.set(key,seq);
+}
 async function recordVisit(db, room, input) {
   const {visit,seq,source,page,visible}=input;
   if (typeof visit!=='string' || !visitIdPattern.test(visit) ||
@@ -362,7 +373,9 @@ async function recordVisit(db, room, input) {
   const identity=page==='login' ? null : await studentIdentity(input);
   if (page!=='login' && !identity) return json({error:'identity'},400);
   const visitKey=room+':'+visit;
-  if (!input.previousVisit && acknowledgedVisits.get(visitKey)>=seq) return json({ok:true});
+  const previousKey=input.previousVisit!==visit && visitIdPattern.test(input.previousVisit) ? room+':'+input.previousVisit : null;
+  const closePrevious=previousKey && acknowledgedVisits.get(previousKey)!==Number.MAX_SAFE_INTEGER;
+  if (!closePrevious && acknowledgedVisits.get(visitKey)>=seq) return json({ok:true});
   // A page load owns one row, even when its login request and presence updates arrive out of order.
   const who=identity ? listedEntry : 'SELECT NULL AS student';
   const bindings=identity ? [room,identity.student] : [];
@@ -374,15 +387,15 @@ async function recordVisit(db, room, input) {
       visible=excluded.visible,seq=excluded.seq
     WHERE excluded.seq>frontend_visits.seq AND (frontend_visits.student IS NULL OR frontend_visits.student=excluded.student)`)
     .bind(...bindings,room,visit,source,page,now,now,now,+visible,seq);
-  if (input.previousVisit!==visit && visitIdPattern.test(input.previousVisit)) {
+  let saved;
+  if (closePrevious) {
     // A reload replaces the old document even if its final beacon was lost.
-    await db.batch([update,db.prepare('UPDATE frontend_visits SET visible=0,seq=? WHERE room=? AND visit=? AND seq<?')
+    const [current,previous]=await db.batch([update,db.prepare('UPDATE frontend_visits SET visible=0,seq=? WHERE room=? AND visit=? AND seq<?')
       .bind(Number.MAX_SAFE_INTEGER,room,input.previousVisit,Number.MAX_SAFE_INTEGER)]);
-  } else await update.run();
-  if (!identity) {
-    if (acknowledgedVisits.size>=2000) acknowledgedVisits.delete(acknowledgedVisits.keys().next().value);
-    acknowledgedVisits.set(visitKey,seq);
-  }
+    saved=current;
+    if (previous.meta.changes) acknowledgeVisit(previousKey,Number.MAX_SAFE_INTEGER);
+  } else saved=await update.run();
+  if (saved.meta.changes) acknowledgeVisit(visitKey,seq);
   return json({ok:true});
 }
 
@@ -447,7 +460,8 @@ async function recordDraft(db, room, input, device, progress) {
     .bind(room,room,student,room,device,paper,revision,room,device,paper).first();
   const denied=rosterError(saved);
   if (denied) return denied;
-  if (saved.listed===(saved.finished || saved.draft)) return json({participant:saved.listed,rosterVerified:true});
+  const alreadyBound=saved.finished || saved.draft;
+  if (alreadyBound) return alreadyBound===saved.listed ? json({participant:saved.listed,rosterVerified:true}) : json({error:'paper_bound'},409);
   const [,check]=await db.batch([
     db.prepare(`INSERT INTO paper_drafts(room,participant,paper,student,revision,progress)
       SELECT ?,?,?,student,?,? FROM (${listedEntry}) WHERE NOT EXISTS (${completed})
@@ -470,37 +484,46 @@ async function publishStudent(db, room, input, device, total, progress) {
   if (!identity || name.length>40) return json({error:'identity'},400);
   const {student,suffix} = identity;
   const {paper,revision,scores,pending,ended} = input;
-  const existing=await db.prepare(`SELECT ${membership},(SELECT student FROM attempts
-    WHERE room=? AND participant=? AND paper=? AND revision>=?) AS submitted`)
-    .bind(room,room,student,room,device,paper,revision).first();
+  const existing=await db.prepare(`WITH member AS (SELECT ${membership})
+    SELECT member.*,a.student AS owner,a.revision,
+      EXISTS(SELECT 1 FROM roster r WHERE r.room=a.room AND r.student=a.student) AS listedOwner,
+      EXISTS(SELECT 1 FROM students WHERE room=? AND student=member.listed) AS known,
+      EXISTS(SELECT 1 FROM paper_drafts WHERE room=? AND participant=? AND paper=?) AS draft
+    FROM member LEFT JOIN attempts a ON a.room=? AND a.participant=? AND a.paper=?`)
+    .bind(room,room,student,room,room,device,paper,room,device,paper).first();
   const denied=rosterError(existing);
   if (denied) return denied;
-  if (existing.listed===existing.submitted) return json({participant:existing.listed,rosterVerified:true});
-  const statements = [
-    db.prepare(`INSERT INTO students(room,student,name,name_key,suffix)
+  if (existing.listedOwner && existing.owner!==existing.listed) return json({error:'paper_bound'},409);
+  if (existing.listed===existing.owner && existing.revision>=revision) return json({participant:existing.listed,rosterVerified:true});
+  const statements = [];
+  if (!existing.known) {
+    statements.push(db.prepare(`INSERT INTO students(room,student,name,name_key,suffix)
       SELECT ?,student,'','',? FROM (${listedEntry}) WHERE 1
-      ON CONFLICT(room,student) DO NOTHING`).bind(room,suffix,room,student),
-    // The originating device can claim an anonymous paper or correct a formerly unlisted number.
-    db.prepare(`UPDATE attempts SET student=(${listedEntry}),nickname=? WHERE room=? AND participant=? AND paper=?
-      AND NOT EXISTS (SELECT 1 FROM roster r WHERE r.room=attempts.room AND r.student=attempts.student)
-      AND EXISTS (${listedEntry})`).bind(room,student,name,room,device,paper,room,student),
-    db.prepare(`INSERT INTO attempts(room,participant,paper,revision,nickname,scores,total,pending,ended,progress,student)
+      ON CONFLICT(room,student) DO NOTHING`).bind(room,suffix,room,student));
+  }
+  // Claim an anonymous or unlisted paper atomically. A late claim keeps the newer saved score.
+  statements.push(db.prepare(`INSERT INTO attempts(room,participant,paper,revision,nickname,scores,total,pending,ended,progress,student)
       SELECT ?,?,?,?,?,?,?,?,?,?,student FROM (${listedEntry}) WHERE 1
       ON CONFLICT(room,participant,paper) DO UPDATE SET
-        revision=excluded.revision,nickname=excluded.nickname,scores=excluded.scores,total=excluded.total,pending=excluded.pending,
-        progress=COALESCE(excluded.progress,json_remove(attempts.progress,'$.outcomes'))
-      WHERE attempts.student=excluded.student AND attempts.revision<excluded.revision`)
-      .bind(room,device,paper,revision,name,JSON.stringify(scores),total,pending,ended,progress,room,student),
-    db.prepare(`DELETE FROM paper_drafts WHERE room=? AND participant=? AND paper=?
+        student=excluded.student,nickname=excluded.nickname,(revision,scores,total,pending,progress)=(
+          SELECT excluded.revision,excluded.scores,excluded.total,excluded.pending,
+            COALESCE(excluded.progress,json_remove(attempts.progress,'$.outcomes')) WHERE excluded.revision>attempts.revision
+          UNION ALL SELECT attempts.revision,attempts.scores,attempts.total,attempts.pending,attempts.progress WHERE excluded.revision<=attempts.revision)
+      WHERE (attempts.student=excluded.student AND attempts.revision<excluded.revision)
+        OR NOT EXISTS (SELECT 1 FROM roster r WHERE r.room=attempts.room AND r.student=attempts.student)`)
+      .bind(room,device,paper,revision,name,JSON.stringify(scores),total,pending,ended,progress,room,student));
+  // A first publication must also catch any draft saved after the preflight read.
+  if (!existing.owner || existing.draft) {
+    statements.push(db.prepare(`DELETE FROM paper_drafts WHERE room=? AND participant=? AND paper=?
       AND EXISTS (SELECT 1 FROM attempts a WHERE a.room=paper_drafts.room
         AND a.participant=paper_drafts.participant AND a.paper=paper_drafts.paper AND a.student IS NOT NULL)`)
-      .bind(room,device,paper),
-    db.prepare(`SELECT ${membership},
+      .bind(room,device,paper));
+  }
+  statements.push(db.prepare(`SELECT ${membership},
       (SELECT student FROM attempts WHERE room=? AND participant=? AND paper=?) AS bound`)
-      .bind(room,room,student,room,device,paper)
-  ];
+      .bind(room,room,student,room,device,paper));
   const result = await db.batch(statements);
-  const record = result[4].results[0];
+  const record = result.at(-1).results[0];
   const error = rosterError(record);
   if (error) return error;
   if (record.bound!==record.listed) return json({error:'paper_bound'},409);
@@ -552,6 +575,9 @@ async function ranking(request, env) {
     return json({error:'score'}, 400);
   const total = Math.round(scores.reduce((a,b) => a+b, 0) * 100) / 100;
   if (input.action==='publish') return publishStudent(env.DB, room, input, participant, total, progress);
+  const saved=await env.DB.prepare('SELECT revision,student FROM attempts WHERE room=? AND participant=? AND paper=?')
+    .bind(room,participant,paper).first();
+  if (saved && (saved.student || saved.revision>=revision)) return json({participant});
   await env.DB.prepare(`INSERT INTO attempts (room,participant,paper,revision,nickname,scores,total,pending,ended)
     VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(room,participant,paper) DO UPDATE SET
     revision=excluded.revision,nickname=excluded.nickname,scores=excluded.scores,total=excluded.total,pending=excluded.pending

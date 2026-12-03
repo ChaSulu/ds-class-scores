@@ -168,18 +168,25 @@ export async function enterPaper(env,examId,identity) {
     }
     const token=id()+id();
     const ticketIdentity={uid:identity.uid,room:identity.room,name:identity.name,student:identity.student,session:identity.session};
-    await env.DB.batch([stmt(env,'DELETE FROM dual_paper_tickets WHERE expires<=?',Date.now()),
-        stmt(env,'INSERT INTO dual_paper_tickets(digest,attempt,identity,expires) VALUES(?,?,?,?)',await digest(token),attempt.id,dump(ticketIdentity),Date.now()+60000)]);
+    const now=Date.now();
+    if (await stmt(env,'SELECT 1 FROM dual_paper_tickets WHERE expires<=? LIMIT 1',now).first()) {
+        await stmt(env,'DELETE FROM dual_paper_tickets WHERE expires<=?',now).run();
+    }
+    await stmt(env,'INSERT INTO dual_paper_tickets(digest,attempt,identity,expires) VALUES(?,?,?,?)',await digest(token),attempt.id,dump(ticketIdentity),now+60000).run();
     return {url:'/class-enter/'+token};
 }
-export async function publishedAttempts(env,room,examId) {
+async function settleExpired(env,room,examId) {
     const now=Date.now(), scope='room=?'+(examId?' AND exam=?':''), args=[room,...(examId?[examId]:[])];
     const due=scope+' AND submitted IS NULL AND deadline<=?';
     if (await stmt(env,'SELECT 1 AS due FROM dual_paper_attempts WHERE '+due+' LIMIT 1',...args,now).first()) {
         await stmt(env,'UPDATE dual_paper_attempts SET submitted=deadline WHERE '+due,...args,now).run();
     }
+}
+export async function publishedAttempts(env,room,examId) {
+    await settleExpired(env,room,examId);
+    const args=examId?[room,examId]:[room];
     // Full papers are fetched only when the authoritative score table missed a change or a deadline.
-    const rows=await all(env,joined+" LEFT JOIN dual_scores s ON s.room=a.room AND s.course='oop' AND s.uid=a.uid AND s.source='managed' AND s.id='published:'||a.id WHERE a.room=? AND a.started IS NOT NULL AND a.uid!='' AND (s.id IS NULL OR s.revision<(2*(1+a.revision+a.grade_version)+(a.submitted IS NOT NULL)))"+(examId?' AND a.exam=?':''),...args);
+    const rows=await all(env,joined+" LEFT JOIN dual_scores s ON s.room=a.room AND s.course='oop' AND s.uid=a.uid AND s.source='managed' AND s.id='published:'||a.id WHERE a.room=? AND a.started IS NOT NULL AND a.uid!='' AND (s.id IS NULL OR s.revision<(2*(1+a.revision+a.grade_version)+(a.submitted IS NOT NULL)))"+(examId?' AND a.exam=? AND a.submitted IS NOT NULL':''),...args);
     return rows.map(row=>({who:who(row),payload:summary(row)}));
 }
 
@@ -319,10 +326,11 @@ async function exams(env,path,b) {
     return {id:eid};
 }
 async function administer(request,env,path,ctx) {
-    await ctx.requireTeacher();
+    const teacher=await ctx.requireTeacher();
     const [group,key,action,mediaKey]=path, post=request.method==='POST';
     if (group==='import' && post) return json(await importWork(env,await body(request,48*1048576)));
     if ((group==='state'||group==='export') && !post) {
+        await settleExpired(env,teacher.room);
         const rows=(await all(env,joined+' ORDER BY a.created DESC')).map(viewRecord);
         if (group==='export') return csv(rows);
         const qs=await all(env,'SELECT * FROM dual_questions ORDER BY id');
@@ -394,7 +402,6 @@ async function studentPaper(request,env,key,path,ctx,page=false) {
             await stmt(env,'UPDATE dual_paper_attempts SET started=?,deadline=? WHERE id=? AND started IS NULL',start,deadline,key).run();
             row=await paperRow(env,key);
         }
-        await sync(row,ctx);
         return json({openedAt:row.started,deadline:row.deadline,submitted:row.submitted});
     }
     if ((action==='save'||action==='submit')&&post) {
@@ -407,16 +414,22 @@ async function studentPaper(request,env,key,path,ctx,page=false) {
             if (row.revision!==b.revision && changed) fail('答卷已在另一页面更新，请刷新。',409);
             if (changed||action==='submit') {
                 const now=Date.now();
-                const saved=await stmt(env,'UPDATE dual_paper_attempts SET work=?,revision=revision+1,submitted=? WHERE id=? AND revision=? AND submitted IS NULL AND deadline>?',content,action==='submit'?now:null,key,row.revision,now).run();
+                const final=action==='submit';
+                const revisionMatch=final?'(revision=? OR work=?)':'revision=?';
+                const saved=await stmt(env,'UPDATE dual_paper_attempts SET work=?,revision=revision+1,submitted=? WHERE id=? AND '+revisionMatch+' AND submitted IS NULL AND deadline>?',content,final?now:null,key,row.revision,...(final?[content]:[]),now).run();
                 row=await paperRow(env,key);
                 if (!saved.meta.changes&&!row.submitted&&row.work!==content) fail('答卷已在另一页面更新，请刷新。',409);
                 if (row.submitted) {
-                    const used=Object.values(parse(row.work).mediaRefs).flat().map(v=>v.key);
-                    await stmt(env,'DELETE FROM dual_paper_media WHERE attempt=? AND key NOT IN (SELECT value FROM json_each(?))',key,dump(used)).run();
+                    const used=dump(Object.values(parse(row.work).mediaRefs).flat().map(v=>v.key));
+                    const unused=' FROM dual_paper_media WHERE attempt=? AND key NOT IN (SELECT value FROM json_each(?))';
+                    if (await stmt(env,'SELECT 1'+unused+' LIMIT 1',key,used).first()) {
+                        await stmt(env,'DELETE'+unused,key,used).run();
+                    }
                 }
             }
         }
-        await sync(row,ctx);
+        // The paper is the durable draft. Management pages reconcile live progress when opened.
+        if (row.submitted) await sync(row,ctx);
         return json({revision:row.revision,submitted:row.submitted});
     }
     fail('入口不存在。',404);

@@ -116,7 +116,7 @@
       <section id="traffic" hidden aria-label="访问统计">
         <div id="trafficFull"></div>
         <section class="panel">
-          <div class="panel-heading"><div><h2>访问明细</h2><p>打开或刷新班级分享页记一次浏览，进场和切题不另计。在线表示页面在前台，且最近两分钟有连接。学生按学号去重，时间按北京时间显示。</p></div></div>
+          <div class="panel-heading"><div><h2>访问明细</h2><p>打开或刷新班级分享页记一次浏览，进场和切题不另计。在线表示页面在前台，且最近两分钟有连接。页面连续十分钟无操作后暂停上报，再次操作时恢复。学生按学号去重，时间按北京时间显示。</p></div></div>
           <div class="panel-tools"><label class="select-control"><span class="visually-hidden">访问范围</span><select id="trafficScope"><option value="recent">最近 50 次访问</option><option value="online">所有在线页面</option></select></label><button id="trafficRefresh" type="button" class="secondary">刷新访问数据</button></div>
           <div class="table-wrap"><table aria-label="学生端访问明细"><thead><tr><th>学号</th><th>真实姓名</th><th>状态</th><th>最后所在页面</th><th>访问来源</th><th>打开时间</th><th>最近活动</th></tr></thead><tbody id="visitRows"></tbody></table></div>
           <p id="visitsEmpty" class="empty"></p>

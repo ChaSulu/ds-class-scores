@@ -56,7 +56,7 @@ export async function handleDual(request, env, legacy, options={}) {
     } else {
       if(request.method==='GET' && (url.searchParams.get('course')||'oop')==='oop') {
         const board=['/api/class/rank','/api/teacher/rank'].includes(url.pathname);
-        const dashboard=['/api/teacher/state','/api/admin/state','/api/admin/export'].includes(url.pathname);
+        const dashboard=url.pathname==='/api/teacher/state';
         const paper=url.searchParams.get('paper')||'';
         if(dashboard || (board && paper.startsWith('published:'))) {
           const who=url.pathname==='/api/class/rank'?await ctx.student():await ctx.requireTeacher();
