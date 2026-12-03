@@ -21,7 +21,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: ChaSulu/ds-practice-room
-          ref: c398a61a5b0283579614cdf6694e22bb41a4ec48
+          ref: e1fc2b3b60737f2f3600de17f64c716f70b9b6d7
           path: .student-assets
           persist-credentials: false
           sparse-checkout: dual
